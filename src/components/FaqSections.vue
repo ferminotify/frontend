@@ -226,6 +226,9 @@ onBeforeUnmount(() => {
 				<p class="answer">
 					Attiva le notifiche push nella <RouterLink to="/dashboard" class="link">Dashboard</RouterLink>, quindi approva il popup del browser per consentire le notifiche <b>in modo permanente</b>, altrimenti le notifiche si disattivano automaticamente da solo.
 				</p>
+				<p class="answer">
+					Su <b>iPhone e iPad</b> (iOS 16.4 o successivo) le notifiche push funzionano solo dall'app installata: in Safari tocca <i>Condividi</i> → <i>Aggiungi alla schermata Home</i>, apri Fermi Notify nella Home e attivale dalla Dashboard. Su <b>computer</b> arrivano solo mentre il browser è aperto.
+				</p>
 			</div>
 			<div class="question">
 				<h3>7. Come cambio l'orario di invio delle Daily Notification?</h3>
