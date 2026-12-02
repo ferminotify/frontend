@@ -80,6 +80,14 @@
           <div class="checkNot-container">
             <p style="font-size: 12px; color: var(--on-surface);">Per il corretto funzionamento delle notifiche push, se richiesto, imposta l'autorizzazione per ricevere le notifiche a "per sempre" nel popup, altrimenti verranno disattivate automaticamente.</p>
           </div>
+          <p v-if="pushSupport !== 'ok'" class="push-hint warning">
+            <span class="material-symbols-outlined" aria-hidden="true">info</span>
+            {{ PUSH_SUPPORT_MESSAGES[pushSupport] }}
+          </p>
+          <p v-else-if="pushPermission === 'denied'" class="push-hint warning">
+            <span class="material-symbols-outlined" aria-hidden="true">block</span>
+            Le notifiche sono bloccate per questo sito: sbloccale dalle impostazioni del sito (icona a sinistra dell'indirizzo, oppure Impostazioni → Notifiche), poi riattivale qui.
+          </p>
           <div class="checkNot-container">
             Attiva notifiche push
             <label class="switch">
@@ -87,11 +95,16 @@
                 type="checkbox"
                 v-model="preferences.push"
                 @change="toggleSubscribeUser"
+                :disabled="pushBusy || pushSupport !== 'ok'"
                 class="checkbox"
                 id="pushNotification" />
               <span class="slider round"></span>
             </label>
           </div>
+          <p v-if="isDesktop && pushSupport === 'ok'" class="push-hint">
+            <span class="material-symbols-outlined" aria-hidden="true">computer</span>
+            Su computer le notifiche arrivano solo mentre il browser è aperto: se è chiuso, arrivano tutte alla riapertura.
+          </p>
           <div class="checkNot-container" v-show="preferences.push">
             Invia
             <select class="dashboard-select" v-model="preferences.pushNotificationTime" @change="updatePushDeliveryMode" style="width: fit-content" :disabled="!preferences.push">
@@ -180,7 +193,16 @@
   import { useUserStore } from '@/stores/user'
   import { generateAlert } from '@/utils/alertbanner.js'
   import { loading, saveBtnParams, resetLoading } from '@/utils/loading.js'
-  import { subscribeUser, setSendPushWithNotifications, getPushDevices } from '@/stores/push.js'
+  import {
+    subscribeUser,
+    setSendPushWithNotifications,
+    getPushDevices,
+    syncPushSubscription,
+    getPushSupport,
+    getPushPermission,
+    isDesktopDevice,
+    PUSH_SUPPORT_MESSAGES,
+  } from '@/stores/push.js'
 
   const store = useUserStore()
   const router = useRouter()
@@ -194,6 +216,11 @@
   const isEditingTime = ref(false)
   const isSavingTime = ref(false)
   const pushEnabled = ref(false)
+  const pushBusy = ref(false)
+  const pushSupport = ref('ok')
+  const pushPermission = ref('default')
+  const isDesktop = ref(false)
+  let pushLoadSeq = 0
   const timepickerInput = ref(null)
   const logoutBtn = ref(null)
   let logoutParams = null
@@ -217,8 +244,26 @@
       .fetchOptInCategories()
       .then((list) => (optInCategories.value = list || []))
       .catch((err) => console.warn('Opt-in categories unavailable', err))
+    pushSupport.value = getPushSupport()
+    pushPermission.value = getPushPermission()
+    isDesktop.value = isDesktopDevice()
+    window.addEventListener('push:changed', onPushChanged)
     loadUserPushSubscription()
   })
+
+  onBeforeUnmount(() => {
+    window.removeEventListener('push:changed', onPushChanged)
+  })
+
+  // PushDevices removed this device (dead subscription, failed test push)
+  function onPushChanged(e) {
+    if (e?.detail?.source !== 'devices') return
+    if (e.detail.device_id && e.detail.device_id === localStorage.getItem('device_id')) {
+      pushEnabled.value = false
+      preferences.value.push = false
+      preferences.value.pushNotificationTime = 'false'
+    }
+  }
 
   // Watch for user data changes and reload preferences
   watch(
@@ -234,29 +279,30 @@
 
   async function toggleSubscribeUser() {
     const desired = preferences.value.push
+    pushLoadSeq++ // a load still running must not overwrite this choice
+    pushBusy.value = true
     // Optimistic UI: update the UI immediately so the toggle feels responsive
     pushEnabled.value = desired
-    if (desired) {
-      preferences.value.pushNotificationTime = 'false'
-    }
 
     try {
+      // First await in the click handler: the permission prompt must stay inside the click
       await subscribeUser(desired)
-      // Fetch updated device list once and include it in the event payload so
-      // other components can update their UI without issuing an extra fetch.
+      // Fetched once, also handed to PushDevices.vue (null: it reloads by itself)
       let updatedDevices = null
       try {
         updatedDevices = await getPushDevices()
       } catch (e) {
-        // non-fatal: if we can't fetch devices here, other components will fallback to reloading
         console.warn('Could not fetch updated push devices after subscribe/unsubscribe', e)
-        updatedDevices = null
       }
+      // A renewed subscription keeps its row: show its delivery mode
+      const mine = updatedDevices?.find((d) => d.device_id === localStorage.getItem('device_id'))
+      preferences.value.pushNotificationTime = desired && mine?.send_push_with_notifications ? 'true' : 'false'
 
       // Notify other components (e.g., PushDevices.vue) to refresh device list
       try {
         const evt = new CustomEvent('push:changed', {
           detail: {
+            source: 'settings',
             action: desired ? 'added' : 'removed',
             device_id: localStorage.getItem('device_id') || null,
             endpoint: localStorage.getItem('endpoint') || null,
@@ -274,68 +320,34 @@
       preferences.value.push = !desired
       pushEnabled.value = !desired
       if (!pushEnabled.value) preferences.value.pushNotificationTime = 'false'
+    } finally {
+      pushBusy.value = false
+      pushPermission.value = getPushPermission()
     }
   }
 
+  // On = this browser has a subscription and the backend has its device row
   async function loadUserPushSubscription() {
-    const user = store.user
-    if (!user) return
+    if (!store.user || pushBusy.value) return
+    const seq = ++pushLoadSeq
 
-    const registration = await navigator.serviceWorker.getRegistration()
-    const sub = await registration?.pushManager.getSubscription()
-
-    const device_id = localStorage.getItem('device_id') || null
-
-    if (!sub) {
-      console.warn('No push subscription found on this device')
-      pushEnabled.value = false
-      preferences.value.push = false
-      return
-    }
-
-    // If a subscription exists but we don't have a device_id (e.g., storage cleared),
-    // force re-association by re-subscribing so backend gets the payload with a new device_id
-    if (!device_id) {
+    const sub = await syncPushSubscription()
+    const deviceId = localStorage.getItem('device_id')
+    let matched = null
+    if (sub !== null && deviceId) {
       try {
-        await subscribeUser(true)
-        pushEnabled.value = true
-        preferences.value.push = true
-      } catch (e) {
-        console.warn('Failed to re-associate push subscription without device_id', e)
-        pushEnabled.value = false
-        preferences.value.push = false
+        const devices = await getPushDevices()
+        matched = devices.find((d) => d.device_id === deviceId) || null
+      } catch (err) {
+        console.error('Error fetching push devices:', err)
+        return // keep the current state
       }
-      return
     }
-    // c'è l'iscrizione push --> controllo se l'endpoint in localStorage è ancora uguale (per browser che rigenera gli endpoint)
-    const storedEndpoint = localStorage.getItem('endpoint')
-    if (storedEndpoint !== sub.endpoint) {
-      console.warn('Push subscription endpoint has changed')
-      localStorage.setItem('endpoint', sub.endpoint)
-      await subscribeUser(true) // ensure backend knows latest endpoint
-    }
+    if (seq !== pushLoadSeq) return
 
-    // Fetch device-specific push preferences from backend via store helper
-    try {
-      const devices = await getPushDevices()
-      const matched = devices.find((d) => d.device_id === device_id)
-      if (matched) {
-        pushEnabled.value = true
-        preferences.value.push = true
-        preferences.value.pushNotificationTime = matched.send_push_with_notifications ? 'true' : 'false'
-      } else {
-        pushEnabled.value = false
-        preferences.value.push = false
-        preferences.value.pushNotificationTime = 'false'
-      }
-    } catch (err) {
-      console.error('Error fetching push devices:', err)
-      // Fallback: keep previous state but ensure not enabled blindly
-      if (!pushEnabled.value) {
-        preferences.value.push = false
-        preferences.value.pushNotificationTime = 'false'
-      }
-    }
+    pushEnabled.value = Boolean(matched)
+    preferences.value.push = Boolean(matched)
+    preferences.value.pushNotificationTime = matched?.send_push_with_notifications ? 'true' : 'false'
   }
 
   function loadTimepickerScript() {
@@ -430,6 +442,7 @@
     // Load notification preferences (0=none, 1=telegram, 2=email, 3=both)
     const pref = user.notification_preferences ?? 0
     preferences.value = {
+      ...preferences.value,
       email: pref === 2 || pref === 3,
       telegram: pref === 1 || pref === 3,
     }
@@ -585,6 +598,22 @@
   }
   .impostazioni-sect-content{
     padding: 0 25px;
+  }
+  .push-hint {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    margin: 4px 0 10px;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--on-surface-variant);
+  }
+  .push-hint .material-symbols-outlined {
+    font-size: 18px;
+    flex-shrink: 0;
+  }
+  .push-hint.warning {
+    color: var(--warning-soft);
   }
   .optin-row + .optin-row {
     margin-top: 6px;

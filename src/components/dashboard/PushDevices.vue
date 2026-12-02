@@ -66,14 +66,15 @@
 import Modal from '@/components/common/Modal.vue'
 import { ref, onMounted, onBeforeUnmount, nextTick, createApp } from 'vue'
 import { generateAlert } from '@/utils/alertbanner.js'
-import { getPushDevices, deletePushDevice, updatePushDeviceInfo, sendTestPush } from '@/stores/push.js'
+import { getPushDevices, deletePushDevice, updatePushDeviceInfo, sendTestPush, syncPushSubscription } from '@/stores/push.js'
 import { loading, saveBtnParams, resetLoading } from '@/utils/loading.js'
 
 const devices = ref([])
 const loadingDevices = ref(false)
 const removing = ref({})
 const testing = ref({})
-const currentDeviceId = localStorage.getItem('device_id') || ''
+// Set on the first subscribe: re-read when push changes
+const currentDeviceId = ref(localStorage.getItem('device_id') || '')
 const editingId = ref(null)
 const editText = ref('')
 const btnParams = ref(null)
@@ -88,6 +89,8 @@ function onPushChanged(e) {
     try {
         // If the event provides an updated devices array, use it to avoid refetch
         const payload = e?.detail || {}
+        if (payload.source === 'devices') return
+        currentDeviceId.value = localStorage.getItem('device_id') || ''
         if (payload.devices && Array.isArray(payload.devices)) {
             devices.value = payload.devices
             loadingDevices.value = false
@@ -110,13 +113,13 @@ onBeforeUnmount(() => {
 async function loadDevices() {
     loadingDevices.value = true
     try {
+        // Renewed endpoint first reported to the backend (shared run with Settings/main.js)
+        const sub = await syncPushSubscription()
+        currentDeviceId.value = localStorage.getItem('device_id') || ''
         devices.value = await getPushDevices()
-        // After fetching devices, verify current device subscription state
-        // and remove DB record if push subscription is not active for this device.
-        try {
-            await verifyAndCleanupCurrentDevice()
-        } catch (e) {
-            console.warn('[push] verifyAndCleanupCurrentDevice error', e)
+        // Browser without a usable subscription (permission revoked, data cleared): its row only fails
+        if (sub === null && devices.value.some(x => x.device_id === currentDeviceId.value)) {
+            await removeDeadCurrentDevice()
         }
     } catch (e) {
         console.error('[push] fetchDevices error', e)
@@ -126,74 +129,25 @@ async function loadDevices() {
     }
 }
 
-// Check whether the current device still has an active push subscription
-// If not active (no registration/subscription or endpoint mismatch) delete
-// the corresponding DB record for this device_id.
-async function verifyAndCleanupCurrentDevice() {
-    if (!currentDeviceId) return
-    // find current device record returned by backend
-    const deviceRecord = (devices.value || []).find(x => x.device_id === currentDeviceId)
-    if (!deviceRecord) return
-
+async function removeDeadCurrentDevice() {
     try {
-        if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
-            // Browser no longer supports push → remove server record
-            await attemptDeleteCurrentDevice('browser-no-push')
-            return
-        }
-
-        const registration = await navigator.serviceWorker.getRegistration()
-        if (!registration) {
-            // No service worker registered for this scope → remove server record
-            await attemptDeleteCurrentDevice('no-service-worker')
-            return
-        }
-
-        const subscription = await registration.pushManager.getSubscription()
-        // stored endpoint (used when subscribing)
-        const storedEndpoint = localStorage.getItem('endpoint') || ''
-
-        if (!subscription) {
-            // no active subscription in the browser
-            await attemptDeleteCurrentDevice('no-subscription')
-            return
-        }
-
-        const subJson = subscription && typeof subscription.toJSON === 'function' ? subscription.toJSON() : subscription
-        if (storedEndpoint && subJson.endpoint && storedEndpoint !== subJson.endpoint) {
-            // endpoint changed or mismatch — treat as inactive/stale and remove DB record
-            await attemptDeleteCurrentDevice('endpoint-mismatch')
-            return
-        }
-
-        // subscription appears active and matches stored endpoint — nothing to do
-        return
+        if (await deletePushDevice(currentDeviceId.value)) forgetCurrentDevice()
     } catch (e) {
-        console.error('[push] verify current subscription failed', e)
-        // don't throw further — we don't want to break UI loading
+        console.error('[push] removeDeadCurrentDevice error', e)
     }
 }
 
-async function attemptDeleteCurrentDevice(reason) {
-    try {
-        const deleted = await deletePushDevice(currentDeviceId)
-        if (deleted) {
-            // remove from list shown in UI
-            devices.value = devices.value.filter(x => x.device_id !== currentDeviceId)
-            // clear local stored subscription metadata but keep device_id (so it stays stable)
-            localStorage.removeItem('vapidPublicKey')
-            localStorage.removeItem('endpoint')
-            console.log('[push] Removed current device due to:', reason)
-        } else {
-            console.warn('[push] Server reported device not deleted for reason:', reason)
-        }
-    } catch (e) {
-        console.error('[push] attemptDeleteCurrentDevice error', e)
-    }
+// Current device row gone: update the list and the Settings switch
+function forgetCurrentDevice() {
+    devices.value = devices.value.filter(x => x.device_id !== currentDeviceId.value)
+    localStorage.removeItem('endpoint')
+    window.dispatchEvent(new CustomEvent('push:changed', {
+        detail: { source: 'devices', action: 'removed', device_id: currentDeviceId.value },
+    }))
 }
 
 function startEdit(d) {
-    if (d.device_id !== currentDeviceId) {
+    if (d.device_id !== currentDeviceId.value) {
         generateAlert('error', 'Puoi modificare solo il dispositivo corrente.')
         return
     }
@@ -325,7 +279,10 @@ async function sendTest(d) {
         generateAlert('success', `Notifica di prova inviata a ${d.device_info}.`)
     } catch (e) {
         generateAlert('error', e.message || 'Errore inviando la notifica di prova.')
-        if (e.removed) devices.value = devices.value.filter(x => x.device_id !== d.device_id)
+        if (e.removed) {
+            if (d.device_id === currentDeviceId.value) forgetCurrentDevice()
+            else devices.value = devices.value.filter(x => x.device_id !== d.device_id)
+        }
     } finally {
         testing.value[d.device_id] = false
     }
