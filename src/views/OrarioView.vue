@@ -118,6 +118,7 @@
             :entity-name="week.entity.name"
             :window="week.variationsWindow"
             @cell-menu="openCellMenu"
+            @open-day="openDay"
           />
           <TimetableDay
             v-else-if="currentDay"
@@ -156,10 +157,6 @@
             <button type="button" class="orario-icon-btn orario-icon-btn--small" aria-label="Aggiorna" :disabled="loading" @click="loadWeek({ silent: true })">
               <span class="material-symbols-outlined" :class="{ spinning: loading }" aria-hidden="true">refresh</span>
             </button>
-          </p>
-          <p class="orario-source">
-            Fonte: <a class="link" href="https://www.fermimn.edu.it/orario/" target="_blank" rel="noopener">orario ufficiale</a>
-            e calendario giornaliero dell’istituto.
           </p>
         </div>
       </div>
@@ -334,6 +331,7 @@
     selectedDay.value = date
     focusSlot.value = slot
     viewMode.value = 'giorno'
+    storage.set(VIEW_KEY, 'giorno')
   }
 
   // --- click on a lesson: menu (open the day, report a problem) --------------------
@@ -946,11 +944,6 @@
   }
   .orario-stale {
     color: var(--error-soft);
-  }
-  .orario-source {
-    flex-basis: 100%;
-    margin: 0;
-    color: var(--muted);
   }
   .spinning {
     animation: orario-spin 0.9s linear infinite;

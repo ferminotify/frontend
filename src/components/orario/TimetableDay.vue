@@ -20,13 +20,16 @@
           <span class="tt-day-hour">{{ hourLabel(row) }}</span>
           <span class="tt-day-clock">{{ row.start }}<span class="tt-day-clock-sep"> – </span><wbr />{{ cellEnd(row.cell || row, times, extraTimes) }}</span>
         </div>
-        <TimetableCell
-          v-if="row.cell"
-          :cell="row.cell"
-          :entity-type="entityType"
-          interactive
-          @select="(c, el) => $emit('cell-menu', { day, cell: c, el })"
-        />
+        <div v-if="row.cell" class="tt-split">
+          <TimetableCell
+            v-for="(part, k) in splitByGroup(row.cell, entityType)"
+            :key="k"
+            :cell="part"
+            :entity-type="entityType"
+            interactive
+            @select="(c, el) => $emit('cell-menu', { day, cell: c, el })"
+          />
+        </div>
         <div v-else class="tt-day-free" aria-label="Nessuna lezione"></div>
       </li>
       <!-- Variations with real times (10:30–11:30): on top of the lessons, at those times -->
@@ -68,7 +71,7 @@
   import { useOverlayCycle } from '@/composables/useOverlayCycle'
   import './orario.css'
   import TimetableCell from './TimetableCell.vue'
-  import { cellEnd, hourNumber, overlayBox } from '@/utils/timetable'
+  import { cellEnd, hourNumber, overlayBox, splitByGroup } from '@/utils/timetable'
 
   const props = defineProps({
     day: { type: Object, required: true },

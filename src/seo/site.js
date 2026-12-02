@@ -7,7 +7,7 @@ export const LANGUAGE = 'it-IT'
 export const CONTACT_EMAIL = 'mail@fn.lkev.in'
 export const THEME_COLOR = '#141314'
 
-export const DEFAULT_TITLE = 'Fermi Notify · Variazioni orario IS Fermi Mantova'
+export const DEFAULT_TITLE = 'Fermi Notify'
 export const DEFAULT_DESCRIPTION =
   "Variazioni dell'orario dell'IS E. Fermi di Mantova in tempo reale: cerca sostituzioni, cambi aula e uscite anticipate e ricevi notifiche via email, Telegram o push. Gratis, creato dagli studenti."
 export const DEFAULT_ROBOTS = 'index,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1'

@@ -57,11 +57,12 @@
           role="cell"
         >
           <TimetableCell
-            :cell="cell"
+            :cell="groupsOf(cell).length ? { ...cell, status: 'regular', variations: [], groupChanges: groupsOf(cell).length } : cell"
             :entity-type="entityType"
+            :title="groupsOf(cell).length ? groupsLabel(cell) : undefined"
             compact
             interactive
-            @select="(c, el) => $emit('cell-menu', { day, cell: c, el })"
+            @select="(c, el) => (groupsOf(cell).length ? $emit('open-day', day.date, cell.start) : $emit('cell-menu', { day, cell: c, el }))"
           />
         </div>
         <!-- Variations with real times (10:30–11:30): on top of the lessons, at those times -->
@@ -113,7 +114,7 @@
   import { useOverlayCycle } from '@/composables/useOverlayCycle'
   import './orario.css'
   import TimetableCell from './TimetableCell.vue'
-  import { weekdayShort, weekdayLong, dayOfMonth, hourNumber, overlayBox } from '@/utils/timetable'
+  import { weekdayShort, weekdayLong, dayOfMonth, hourNumber, overlayBox, splitByGroup } from '@/utils/timetable'
 
   const props = defineProps({
     days: { type: Array, required: true },
@@ -124,7 +125,7 @@
     entityName: { type: String, default: '' },
     window: { type: Object, required: true },
   })
-  defineEmits(['cell-menu'])
+  defineEmits(['cell-menu', 'open-day'])
 
   // Overlays opened to the full card (by day + event).
   const keyOf = (day, o) => `${day.date}-${o.variations[0].uid}`
@@ -144,6 +145,13 @@
     // At least the lesson's title (two lines in the grid) stays visible above it.
     return { gridTemplateRows: `minmax(46px, ${box.top}fr) auto ${box.bottom}fr` }
   }
+
+  // Parts of a lesson changed for some groups only (see splitByGroup), and what they say.
+  const groupsOf = (cell) => splitByGroup(cell, props.entityType).filter((p) => p.groupPart)
+  const groupsLabel = (cell) =>
+    groupsOf(cell)
+      .map((p) => { const v = p.variations[0]; return [v.label, `solo ${v.group}`].filter(Boolean).join(', ') })
+      .join(' · ')
 
   const notedDays = computed(() => props.days.filter((d) => d.notes?.length))
 

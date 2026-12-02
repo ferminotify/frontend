@@ -166,6 +166,25 @@ function combine(vs, main, originalRoom) {
 // Kinds that take the class away from its lessons (late entry, early exit, trip, suspended lesson).
 const CANCELLING = ['entry', 'exit', 'trip', 'off']
 
+// "(ALUNNI NON IN GITA)": the ones staying behind, the rest of the class is away (no split).
+const STAYERS = /\bNON\b.*\b(GITA|VIAGGIO|USCITA|VISITA)/i
+
+/**
+ * Changes that concern only part of the class ("CLASSE 3BIIN (STUDIO ASSISTITO) - AULA 16",
+ * "(ALUNNI IRC ...) - ENTRATA POSTICIPATA"): one card per group, side by side, plus the lesson
+ * as it is for the others. "(ALUNNI IRC)" are the lesson's own students (religion): when a group
+ * is them, no one is left for the lesson as it is.
+ * @returns {object[]} [cell], or [lesson?, ...one per group]
+ */
+export function splitByGroup(cell, entityType) {
+  const vs = cell.variations || []
+  if (entityType !== 'class' || !['changed', 'cancelled'].includes(cell.status) || cell.role || cell.overlay || !vs.length) return [cell]
+  if (!vs.every((v) => v.group && !STAYERS.test(v.group))) return [cell]
+  const parts = vs.map((v) => ({ ...cell, status: CANCELLING.includes(v.kind) ? 'cancelled' : 'changed', variations: [v], groupPart: true }))
+  if (vs.some((v) => /\bIRC\b/i.test(v.group))) return parts
+  return [{ ...cell, status: 'regular', variations: [] }, ...parts]
+}
+
 export function describeCell(cell, entityType) {
   // "Possible": an event names this class/room/teacher but could not be read as a change of
   // this lesson. The lesson as it is, flagged to check (its text is in the cell / menu).
@@ -195,6 +214,19 @@ export function describeCell(cell, entityType) {
   return view
 }
 
+/**
+ * The room line of a changed lesson: the event's room, with the timetable's ones it replaces
+ * struck. A lesson in two rooms ("Aula 10, Aula 902", split class) where the event keeps
+ * only one: that one, the other struck. Null when the room does not change.
+ */
+function roomChange(room, detail) {
+  const rooms = String(detail || '').split(/,\s*/).filter(Boolean)
+  const kept = rooms.filter((r) => sameRoom(room, r))
+  if (!kept.length) return { text: room, was: detail || null }
+  const gone = rooms.filter((r) => !kept.includes(r))
+  return gone.length ? { text: kept.join(', '), was: gone.join(', ') } : null
+}
+
 function describeLessonCell(cell, entityType) {
   const subject = prettySubject(cell.subject)
   const vs = cell.variations || []
@@ -205,7 +237,10 @@ function describeLessonCell(cell, entityType) {
     vs[vs.length - 1]
 
   if (cell.status === 'regular') {
-    return { badge: null, title: subject, lines: [cell.detail, cellTeachers(cell)].filter(Boolean), original: null, tone: 'regular' }
+    // Week grid: the lesson, with changes for some groups only (see splitByGroup) shown by the day view.
+    const n = cell.groupChanges
+    const badge = n ? (n > 1 ? `${n} variazioni` : '1 variazione') : null
+    return { badge, title: subject, lines: [cell.detail, cellTeachers(cell)].filter(Boolean), original: null, tone: n ? 'changed' : 'regular' }
   }
 
   if (entityType === 'room') {
@@ -235,14 +270,14 @@ function describeLessonCell(cell, entityType) {
   }
 
   if (cell.status === 'cancelled') {
-    return { badge: main.label || 'Annullata', title: subject, lines: [cellTeachers(cell)].filter(Boolean), original: null, tone: 'cancelled' }
+    return { badge: main.label || 'Annullata', title: subject, lines: [groupLine(main), cellTeachers(cell)].filter(Boolean), original: null, tone: 'cancelled' }
   }
 
   // Room view: the class that normally is here stays, with a change (substitute, …).
   // Class view: substitution / room change / extra activity.
   // (In the room view the detail is the class, not a room: the room never "moves".)
   if (entityType === 'class' && cell.status !== 'added') main = combine(vs, main, cell.detail)
-  const movedRoom = entityType === 'class' && main.room && !sameRoom(main.room, cell.detail) ? main.room : null
+  const roomLine = entityType === 'class' && main.room ? roomChange(main.room, cell.detail) : null
   // Room and teacher can both change: each new value carries the one it replaces.
   // Another teacher: a substitution, not that subject. ANTICIPA: the later lesson moved here.
   const role = cell.status === 'added' ? null : cell.role
@@ -265,8 +300,8 @@ function describeLessonCell(cell, entityType) {
       main.label,
       cell.status === 'added' && !main.label ? null : main.activity,
       groupLine(main),
-      movedRoom
-        ? { text: movedRoom, was: cell.detail }
+      roomLine
+        ? roomLine
         : cell.status === 'added' && entityType === 'class' ? main.room : cell.detail,
       role === 'substitute'
         ? { text: teachersLine(main), was: substitutedTeachers(cell, vs), wasFirst: true } // no comma: one replaces the other // ~~Rossi~~ Verdi
@@ -456,7 +491,7 @@ export function readingInfo(cell) {
     if (v.confidence != null) {
       items.push({
         icon: 'fact_check',
-        text: `Lettura del testo: ${v.confidence}%`,
+        text: `Confidence: ${v.confidence}%`,
         tone: v.confidence >= 90 ? 'good' : v.confidence >= 60 ? 'warn' : 'bad',
       })
     }

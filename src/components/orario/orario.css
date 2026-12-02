@@ -1,6 +1,4 @@
-/* Shared by TimetableWeek and TimetableDay (not scoped: imported by both, loaded once). */
 
-/* "Variazione" pill on the notes under the grid */
 .tt-notes-maybe {
   align-self: flex-start;
   padding: 1px 8px;
@@ -13,14 +11,11 @@
   text-transform: uppercase;
 }
 
-/* A variation with real times, over the lessons: in the flow of the grid (space above and
-   below in proportion to the minutes, set inline), so taller text makes the rows grow
-   instead of covering the next lesson. */
 .tt-overlay {
   position: relative;
   z-index: 2;
   display: grid;
-  grid-template-columns: minmax(0, 1fr); /* one line, cut with … to the column */
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   pointer-events: none;
 }
@@ -35,5 +30,16 @@
 }
 .tt-overlay-card > .tt-cell {
   flex: 1;
+  min-width: 0;
+}
+
+.tt-split {
+  display: flex;
+  gap: 4px;
+  height: 100%;
+  min-width: 0;
+}
+.tt-split > .tt-cell {
+  flex: 1 1 0;
   min-width: 0;
 }

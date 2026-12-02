@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { describeCell, cellEnd, hourNumber, weekRangeLabel, groupEntities, prettySubject } from '../timetable'
+import { describeCell, cellEnd, hourNumber, weekRangeLabel, groupEntities, prettySubject, splitByGroup } from '../timetable'
 
 const base = { start: '09:00', slots: ['09:00'], span: 1, subject: 'MATEMATICA', detail: 'Aula 94', color: '#fff', occupant: null }
 const texts = (d) => d.lines.map((l) => l.text)
@@ -198,5 +198,56 @@ describe('describeCell: possible variation in a free hour', () => {
 describe('describeCell: joint class hour', () => {
   it('says which part it is shared with', () => {
     expect(texts(describeCell({ ...base, status: 'regular', variations: [], jointWith: '3Itel' }, 'class'))).toContain('Con 3Itel')
+  })
+})
+
+describe('splitByGroup', () => {
+  const cell = {
+    start: '14:15', slots: ['14:15'], span: 1, subject: "RELIGIONE CATTOLICA/ATTIVITA' ALTERNATIVA", detail: 'Aula 74', status: 'changed',
+    variations: [{ uid: 'a', kind: 'change', summary: 'CLASSE 1BME, 3BIIN (STUDIO ASSISTITO) - AULA 16 - PROF. DI NOZZI', group: 'studio assistito', room: 'Aula 16', teachers: ['Di Nozzi'], absent: [] }],
+  }
+
+  it('splits a change for a group into the rest of the class and the group', () => {
+    const [rest, group] = splitByGroup(cell, 'class')
+    expect(rest.status).toBe('regular')
+    expect(describeCell(rest, 'class').lines.map((l) => l.text)).toContain('Aula 74')
+    expect(group.variations).toHaveLength(1)
+    expect(describeCell(group, 'class').lines.map((l) => l.text)).toContain('Solo studio assistito')
+  })
+
+  it('gives every group its own card', () => {
+    const alt = { uid: 'b', kind: 'change', summary: 'CLASSE 1A (MATERIA ALTERNATIVA) - AULA 606 - PROF. MARSICO', group: 'materia alternativa', room: 'Aula 606', teachers: ['Marsico'], absent: [] }
+    const parts = splitByGroup({ ...cell, variations: [...cell.variations, alt] }, 'class')
+    expect(parts.map((p) => p.status)).toEqual(['regular', 'changed', 'changed'])
+    expect(parts[2].variations).toEqual([alt])
+  })
+
+  it('a late entry for the IRC students: no lesson left as it is, the entry only for them', () => {
+    const entry = { uid: 'c', kind: 'entry', label: 'Entrata posticipata', summary: "CLASSE 3AMME (ALUNNI IRC E LIBERA ATTIVITA' DI STUDIO) - ENTRATA POSTICIPATA", group: "alunni irc e libera attivita' di studio", teachers: [], absent: [] }
+    const parts = splitByGroup({ ...cell, status: 'cancelled', variations: [cell.variations[0], entry] }, 'class')
+    expect(parts.map((p) => p.status)).toEqual(['changed', 'cancelled'])
+    const view = describeCell(parts[1], 'class')
+    expect(view.badge).toBe('Entrata posticipata')
+    expect(view.lines[0].text).toMatch(/^Solo alunni irc/)
+  })
+
+  it('week grid: the lesson marked with the number of group changes', () => {
+    const view = describeCell({ ...cell, status: 'regular', variations: [], groupChanges: 2 }, 'class')
+    expect(view.badge).toBe('2 variazioni')
+    expect(view.tone).toBe('changed')
+  })
+
+  it('a lesson in two rooms, the group in one of them: the other struck', () => {
+    const two = { ...cell, detail: 'Aula 10, Aula 902', variations: [{ ...cell.variations[0], room: 'Aula 10' }] }
+    const [, group] = splitByGroup(two, 'class')
+    expect(describeCell(group, 'class').lines).toContainEqual({ text: 'Aula 10', was: 'Aula 902' })
+    const moved = { ...two, variations: [{ ...cell.variations[0], room: 'Sala Mensa', group: 'alunni IRC' }] }
+    expect(describeCell(splitByGroup(moved, 'class')[0], 'class').lines).toContainEqual({ text: 'Sala Mensa', was: 'Aula 10, Aula 902' })
+  })
+
+  it('keeps one cell without a group, for stayers, or outside the class view', () => {
+    expect(splitByGroup({ ...cell, variations: [{ ...cell.variations[0], group: null }] }, 'class')).toHaveLength(1)
+    expect(splitByGroup({ ...cell, variations: [{ ...cell.variations[0], group: 'alunni non in gita' }] }, 'class')).toHaveLength(1)
+    expect(splitByGroup(cell, 'room')).toHaveLength(1)
   })
 })
